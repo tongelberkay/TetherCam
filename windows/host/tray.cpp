@@ -12,6 +12,7 @@ constexpr UINT_PTR kTimer = 1;
 
 enum MenuId : UINT {
     kIdTorch = 100,
+    kIdInstall,
     kIdAppStart,
     kIdAppStop,
     kIdScreenOn,
@@ -113,6 +114,12 @@ void ShowMenu(HWND hwnd) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, st.status.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    // Only shown while a phone without the app is plugged in.
+    if (st.appMissing || st.installing) {
+        AppendMenuW(m, MF_STRING | (st.installing ? MF_GRAYED : 0), kIdInstall,
+                    st.installing ? L"Installing phone app..." : L"Install phone app");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
     AppendMenuW(m, MF_STRING | (st.torch ? MF_CHECKED : 0) | (st.connected ? 0 : MF_GRAYED), kIdTorch, L"Flashlight");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_POPUP | adb, reinterpret_cast<UINT_PTR>(app), L"Phone app");
@@ -132,6 +139,7 @@ void ShowMenu(HWND hwnd) {
     const TrayActions& a = *g_actions;
     switch (cmd) {
         case kIdTorch: a.toggleTorch(); break;
+        case kIdInstall: a.installApp(); break;
         case kIdAppStart: a.startApp(); break;
         case kIdAppStop: a.stopApp(); break;
         case kIdScreenOn: a.screenOn(); break;

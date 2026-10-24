@@ -200,21 +200,67 @@ const std::wstring& AdbPath() {
 }
 
 // Runs `adb <args>` hidden and returns its exit code (-1 if adb couldn't run).
-int RunAdb(const std::wstring& args) {
+// Runs `adb <args>` hidden and returns its exit code (-1 if adb couldn't run). With `out`,
+// also captures stdout+stderr.
+int RunAdb(const std::wstring& args, std::string* out = nullptr, DWORD timeoutMs = 15000) {
     if (AdbPath().empty()) return -1;
     std::wstring cmd = L"\"" + AdbPath() + L"\" " + args;
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
+    HANDLE readPipe = nullptr, writePipe = nullptr;
+    if (out) {
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return -1;
+        SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+        si.dwFlags |= STARTF_USESTDHANDLES;
+        si.hStdOutput = si.hStdError = writePipe;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, out != nullptr, CREATE_NO_WINDOW, nullptr, nullptr,
+                             &si, &pi);
+    if (writePipe) CloseHandle(writePipe);
+    if (!ok) {
+        if (readPipe) CloseHandle(readPipe);
         return -1;
-    WaitForSingleObject(pi.hProcess, 15000);
+    }
+    if (out) {
+        char buf[4096];
+        DWORD n = 0;
+        while (ReadFile(readPipe, buf, sizeof(buf), &n, nullptr) && n) out->append(buf, n);
+        CloseHandle(readPipe);
+    }
+    WaitForSingleObject(pi.hProcess, timeoutMs);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return static_cast<int>(code);
+}
+
+// --- Phone app installation: the APK ships next to tethercam.exe (tethercam.apk). ---------
+
+std::wstring ApkPath() {
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring p = exe;
+    return p.substr(0, p.find_last_of(L'\\') + 1) + L"tethercam.apk";
+}
+
+// True when an adb device is connected and dev.awc.webcam isn't installed on it.
+std::atomic<bool> g_appMissing{false};
+std::atomic<bool> g_installing{false};
+
+void CheckPhoneApp() {
+    std::string state, path;
+    bool device = RunAdb(L"get-state", &state) == 0 && state.find("device") != std::string::npos;
+    if (!device) {
+        g_appMissing = false;
+        return;
+    }
+    RunAdb(L"shell pm path dev.awc.webcam", &path);  // exit codes are unreliable before Android 7
+    g_appMissing = path.find("package:") == std::string::npos;
 }
 
 bool AdbForward(uint16_t port) {
@@ -237,6 +283,30 @@ void AdbAsync(const char* what, std::vector<std::wstring> commands) {
             }
         Log("%s: failed (is the phone connected with USB debugging on?)", what);
     }).detach();
+}
+
+// `adb install` streams the APK to the phone (no temp copy on the device, Android 7+).
+void InstallPhoneApp() {
+    if (g_installing.exchange(true)) return;
+    std::thread([] {
+        Log("installing the phone app...");
+        std::string out;
+        int code = RunAdb(L"install -r \"" + ApkPath() + L"\"", &out, 180000);
+        if (code == 0 && out.find("Success") != std::string::npos) Log("phone app installed");
+        else Log("phone app install failed: %s", out.c_str());
+        CheckPhoneApp();
+        g_installing = false;
+    }).detach();
+}
+
+// Polls whether the connected phone has the app, so the tray can offer to install it.
+void PhoneAppWatch() {
+    if (GetFileAttributesW(ApkPath().c_str()) == INVALID_FILE_ATTRIBUTES) return;  // no bundled APK
+    while (!g_quit) {
+        if (!g_installing && !g_connected) CheckPhoneApp();
+        else if (g_connected) g_appMissing = false;  // it's talking to us, so it's installed
+        for (int i = 0; i < 25 && !g_quit; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -715,6 +785,8 @@ TrayActions MakeTrayActions() {
         st.torch = g_torch;
         st.adb = !AdbPath().empty();
         st.idleStopApp = g_idleAction == kIdleStopApp;
+        st.appMissing = g_appMissing;
+        st.installing = g_installing;
         st.idleStopAvailable = g_usb && st.adb;
         std::lock_guard lk(g_statusLock);
         st.status = !g_connected   ? L"Waiting for phone"
@@ -728,6 +800,7 @@ TrayActions MakeTrayActions() {
         SendCtrl({kCmdTorch, g_torch ? 1u : 0u});
         Log("flashlight %s", g_torch ? "on" : "off");
     };
+    a.installApp = InstallPhoneApp;
     a.startApp = StartPhoneApp;
     a.stopApp = StopPhoneApp;
     a.setIdleStopApp = [](bool stop) {
@@ -789,6 +862,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Log("Tethercam - %s %s:%u", opt.usb ? "USB" : "Wi-Fi", opt.ip.c_str(), opt.port);
     std::thread shm(ShmLoop);
     std::thread net(NetworkLoop, std::cref(opt));
+    std::thread appWatch(PhoneAppWatch);
     TrayActions actions = MakeTrayActions();
     RunTray(actions, [] { return g_quit.load(); });
     g_quit = true;
@@ -798,6 +872,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     shm.join();
     net.join();
+    appWatch.join();
     CloseHandle(single);
     return 0;
 }

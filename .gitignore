@@ -5,3 +5,4 @@ android/app/build/
 android/local.properties
 android/.idea/
 *.bin
+windows/installer/output/

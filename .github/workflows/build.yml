@@ -1,0 +1,75 @@
+name: build
+
+# Produces TethercamSetup-<version>.exe (Windows binaries + bundled phone APK).
+# Every run uploads it as an artifact; pushing a tag like v1.2.3 also publishes a release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # for publishing releases on tags
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      # The repo has no gradle wrapper jar, so provision the version the wrapper names.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - name: Build APK
+        run: gradle -p android :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  windows:
+    needs: android
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: apk
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { "0.0.$env:GITHUB_RUN_NUMBER" }
+          "value=$v" >> $env:GITHUB_OUTPUT
+      - name: Build Windows binaries
+        run: |
+          cmake -S windows -B windows/build -A x64
+          cmake --build windows/build --config Release
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build setup exe
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            "/DAppVersion=${{ steps.version.outputs.value }}" `
+            "/DBinDir=$env:GITHUB_WORKSPACE\windows\build\Release" `
+            "/DApk=$env:GITHUB_WORKSPACE\apk\app-debug.apk" `
+            windows\installer\tethercam.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TethercamSetup-${{ steps.version.outputs.value }}
+          path: windows/installer/output/*.exe
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: windows/installer/output/*.exe
