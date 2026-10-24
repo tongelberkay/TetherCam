@@ -1,16 +1,17 @@
-// Host app: connects to the Android app, decodes H.264 and feeds the virtual camera
-// through shared memory. Also installs/removes the virtual camera.
+// Tethercam host: connects to the Android app, decodes H.264 and feeds the virtual camera
+// through shared memory. Runs as a tray app; also installs/removes the virtual camera.
 //
-//   host.exe install            register "Android Webcam" with Windows (run once)
-//   host.exe uninstall          remove it
-//   host.exe [--usb]            stream over USB (adb forward)
-//   host.exe --wifi <ip>        stream over Wi-Fi
-//   options: --port <n>, --fit (letterbox instead of cropping to fill)
+//   tethercam.exe install          register "Android Webcam" with Windows (run once)
+//   tethercam.exe uninstall        remove it
+//   tethercam.exe [--usb]          stream over USB (adb forward)
+//   tethercam.exe --wifi <ip>      stream over Wi-Fi
+//   options: --port <n>, --fit (letterbox instead of cropping to fill), --dump <file>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <mfapi.h>
 #include <mfvirtualcamera.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 
@@ -26,6 +27,7 @@
 #include "../common/protocol.h"
 #include "../common/shm.h"
 #include "decoder.h"
+#include "tray.h"
 
 using namespace awc;
 using Microsoft::WRL::ComPtr;
@@ -33,18 +35,33 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 std::atomic<bool> g_quit{false};
+FILE* g_logFile = nullptr;   // %LOCALAPPDATA%\Tethercam\tethercam.log
+bool g_hasConsole = false;   // launched from a terminal
+std::wstring g_logPath;
+std::mutex g_logLock;
 
 void Log(const char* fmt, ...) {
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    printf("[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
+    char line[1024];
     va_list ap;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
-    printf("\n");
-    fflush(stdout);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    std::lock_guard lk(g_logLock);
+    for (FILE* f : {g_hasConsole ? stdout : nullptr, g_logFile})
+        if (f) {
+            fprintf(f, "[%02d:%02d:%02d] %s\n", t.wHour, t.wMinute, t.wSecond, line);
+            fflush(f);
+        }
 }
+
+// Phone status shown in the tray.
+std::atomic<bool> g_connected{false};
+std::atomic<bool> g_torch{false};
+std::atomic<uint64_t> g_lastFrameTick{0};
+std::mutex g_statusLock;
+std::wstring g_phoneDesc;  // "SM-G610F 1920x1080"
 
 // ---------------------------------------------------------------------------------------
 // Virtual camera registration
@@ -177,25 +194,49 @@ std::wstring FindAdb() {
     return {};
 }
 
-bool AdbForward(uint16_t port) {
-    static std::wstring adb = FindAdb();
-    if (adb.empty()) {
-        Log("adb.exe not found in PATH or Android SDK");
-        return false;
-    }
-    std::wstring cmd = L"\"" + adb + L"\" forward tcp:" + std::to_wstring(port) + L" tcp:" + std::to_wstring(port);
+const std::wstring& AdbPath() {
+    static const std::wstring adb = FindAdb();
+    return adb;
+}
+
+// Runs `adb <args>` hidden and returns its exit code (-1 if adb couldn't run).
+int RunAdb(const std::wstring& args) {
+    if (AdbPath().empty()) return -1;
+    std::wstring cmd = L"\"" + AdbPath() + L"\" " + args;
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-        return false;
-    WaitForSingleObject(pi.hProcess, 10000);
+        return -1;
+    WaitForSingleObject(pi.hProcess, 15000);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-    return code == 0;
+    return static_cast<int>(code);
+}
+
+bool AdbForward(uint16_t port) {
+    if (AdbPath().empty()) {
+        static bool warned = false;
+        if (!warned) Log("adb.exe not found in PATH or Android SDK");
+        warned = true;
+        return false;
+    }
+    return RunAdb(L"forward tcp:" + std::to_wstring(port) + L" tcp:" + std::to_wstring(port)) == 0;
+}
+
+// Phone actions from the tray run on a worker thread so the menu never blocks.
+void AdbAsync(const char* what, std::vector<std::wstring> commands) {
+    std::thread([what, commands = std::move(commands)] {
+        for (auto& c : commands)
+            if (RunAdb(c) == 0) {
+                Log("%s: done", what);
+                return;
+            }
+        Log("%s: failed (is the phone connected with USB debugging on?)", what);
+    }).detach();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -411,6 +452,9 @@ void NetworkLoop(const Options& opt) {
             if (!announced) {
                 Log("phone connected");
                 announced = true;
+                g_connected = true;
+                std::lock_guard lk(g_lock);
+                if (g_torch) SendCtrl({kCmdTorch, 1});
             }
 
             switch (h.type) {
@@ -419,6 +463,12 @@ void NetworkLoop(const Options& opt) {
                         auto hello = reinterpret_cast<HelloPayload*>(payload.data());
                         hello->model[63] = 0;
                         Log("streaming from %s: %ux%u @ %u fps", hello->model, hello->width, hello->height, hello->fps);
+                        {
+                            wchar_t model[64];
+                            MultiByteToWideChar(CP_UTF8, 0, hello->model, -1, model, 64);
+                            std::lock_guard sl(g_statusLock);
+                            g_phoneDesc = std::wstring(model) + L" " + std::to_wstring(hello->width) + L"x" + std::to_wstring(hello->height);
+                        }
                         std::lock_guard lk(g_lock);
                         g_phonePortrait = hello->height > hello->width;
                         if (g_shm) InterlockedExchange(&g_shm->phonePortrait, g_phonePortrait);
@@ -455,6 +505,7 @@ void NetworkLoop(const Options& opt) {
                     au.insert(au.end(), payload.begin() + 8, payload.end());
                     HRESULT hr = decoder.Decode(au.data(), au.size(), pts, [&](const Nv12View& v) {
                         ++stats.decoded;
+                        g_lastFrameTick = GetTickCount64();
                         PublishFrame(v);
                     });
                     needKeyframe = false;
@@ -480,6 +531,7 @@ void NetworkLoop(const Options& opt) {
             g_sock = INVALID_SOCKET;
         }
         closesocket(s);
+        g_connected = false;
         if (announced) Log("phone disconnected");
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
@@ -575,12 +627,67 @@ BOOL WINAPI OnCtrl(DWORD) {
     return TRUE;
 }
 
+
+// Prints to the terminal when launched from one; the tray app itself has no console.
+void AttachParentConsole() {
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    FILE* f;
+    freopen_s(&f, "CONOUT$", "w", stdout);
+    freopen_s(&f, "CONOUT$", "w", stderr);
+    g_hasConsole = true;
+    printf("\n");
+}
+
+void OpenLogFile() {
+    wchar_t* local = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) return;
+    std::wstring dir = std::wstring(local) + L"\\Tethercam";
+    CoTaskMemFree(local);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    g_logPath = dir + L"\\tethercam.log";
+    g_logFile = _wfopen(g_logPath.c_str(), L"w");
+}
+
+TrayActions MakeTrayActions() {
+    TrayActions a;
+    a.state = [] {
+        TrayState st;
+        st.connected = g_connected;
+        st.streaming = g_connected && GetTickCount64() - g_lastFrameTick < 2000;
+        st.torch = g_torch;
+        st.adb = !AdbPath().empty();
+        std::lock_guard lk(g_statusLock);
+        st.status = !g_connected   ? L"Waiting for phone"
+                    : st.streaming ? L"Streaming " + g_phoneDesc
+                                   : L"Connected, idle - " + g_phoneDesc;
+        return st;
+    };
+    a.toggleTorch = [] {
+        g_torch = !g_torch;
+        std::lock_guard lk(g_lock);
+        SendCtrl({kCmdTorch, g_torch ? 1u : 0u});
+        Log("flashlight %s", g_torch ? "on" : "off");
+    };
+    const std::wstring pkg = L"dev.awc.webcam/.MainActivity";
+    a.startApp = [pkg] { AdbAsync("start phone app", {L"shell am start -n " + pkg + L" -a dev.awc.webcam.START"}); };
+    a.stopApp = [pkg] { AdbAsync("stop phone app", {L"shell am start -n " + pkg + L" -a dev.awc.webcam.STOP"}); };
+    a.screenOn = [] { AdbAsync("wake phone screen", {L"shell input keyevent 224"}); };     // KEYCODE_WAKEUP
+    a.screenOff = [] { AdbAsync("turn phone screen off", {L"shell input keyevent 223"}); };  // KEYCODE_SLEEP
+    a.reboot = [] { AdbAsync("reboot phone", {L"reboot"}); };
+    a.powerOff = [] { AdbAsync("power off phone", {L"shell reboot -p", L"shell svc power shutdown"}); };
+    a.openLog = [] { ShellExecuteW(nullptr, L"open", g_logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+    return a;
+}
+
 }  // namespace
 
-int wmain(int argc, wchar_t** argv) {
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    AttachParentConsole();
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
 
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     Options opt;
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -596,25 +703,36 @@ int wmain(int argc, wchar_t** argv) {
             opt.ip = buf;
         } else if (a == L"--port" && i + 1 < argc) opt.port = static_cast<uint16_t>(_wtoi(argv[++i]));
         else {
-            printf("usage: host.exe [install|uninstall] [--usb | --wifi <ip>] [--port <n>] [--fit]\n");
+            printf("usage: tethercam.exe [install|uninstall] [--usb | --wifi <ip>] [--port <n>] [--fit]\n");
             return 1;
         }
     }
 
+    // One instance: a second one would fight over the phone connection.
+    HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\TethercamHost");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        printf("Tethercam is already running (see the tray icon).\n");
+        return 1;
+    }
+
+    OpenLogFile();
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     SetConsoleCtrlHandler(OnCtrl, TRUE);
     LoadState();
 
-    Log("Android Webcam host - %s %s:%u", opt.usb ? "USB" : "Wi-Fi", opt.ip.c_str(), opt.port);
+    Log("Tethercam - %s %s:%u", opt.usb ? "USB" : "Wi-Fi", opt.ip.c_str(), opt.port);
     std::thread shm(ShmLoop);
     std::thread net(NetworkLoop, std::cref(opt));
-    while (!g_quit) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    TrayActions actions = MakeTrayActions();
+    RunTray(actions, [] { return g_quit.load(); });
+    g_quit = true;
     {
         std::lock_guard lk(g_lock);
         if (g_sock != INVALID_SOCKET) shutdown(g_sock, SD_BOTH);
     }
     shm.join();
     net.join();
+    CloseHandle(single);
     return 0;
 }

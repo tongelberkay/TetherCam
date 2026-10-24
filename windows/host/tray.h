@@ -1,0 +1,21 @@
+#pragma once
+#include <functional>
+#include <string>
+
+// Notification-area icon and menu for Tethercam. RunTray() owns the UI thread's message
+// loop; every action callback is invoked on that thread and must not block.
+struct TrayState {
+    bool connected = false;  // phone app is talking to us
+    bool streaming = false;  // an app has the camera open and frames flow
+    bool torch = false;
+    bool adb = false;        // adb.exe available, so phone actions can work
+    std::wstring status;     // one line, e.g. "Streaming 1920x1080 from SM-G610F"
+};
+
+struct TrayActions {
+    std::function<TrayState()> state;
+    std::function<void()> toggleTorch, startApp, stopApp, screenOn, screenOff, reboot, powerOff, openLog;
+};
+
+// Returns when the user picks Exit or `quit` is set.
+int RunTray(const TrayActions& actions, const std::function<bool()>& quit);

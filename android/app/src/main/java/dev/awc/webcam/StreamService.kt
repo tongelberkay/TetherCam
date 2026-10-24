@@ -105,6 +105,7 @@ class StreamService : Service(), StreamServer.Listener, CameraStreamer.Sink {
                 status = "PC connected (idle)"
             }
             Protocol.CMD_SWITCH_CAMERA -> streamer.switchCamera()
+            Protocol.CMD_TORCH -> if (args.remaining() >= 4) streamer.setTorch(args.int != 0)
         }
     }
 

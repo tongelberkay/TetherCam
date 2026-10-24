@@ -18,6 +18,7 @@ class CameraControls(private val chars: CameraCharacteristics) {
     /** Clockwise rotation from sensor to output, so pan/tilt follow what the viewer sees. */
     @Volatile var outputRotation = 0
     private val front = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+    val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
     private class Value(var value: Int, var auto: Boolean)
 
     private val values = HashMap<Int, Value>()

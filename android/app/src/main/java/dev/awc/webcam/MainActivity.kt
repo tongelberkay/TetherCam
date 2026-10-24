@@ -35,6 +35,25 @@ class MainActivity : AppCompatActivity() {
             if (StreamService.running)
                 startService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_SWITCH_CAMERA))
         }
+        handleRemote(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleRemote(intent)
+    }
+
+    // Sent by the PC over adb: `am start -n dev.awc.webcam/.MainActivity -a dev.awc.webcam.START`.
+    private fun handleRemote(intent: Intent?) {
+        when (intent?.action) {
+            ACTION_START -> {
+                if (!StreamService.running) ensurePermissionsAndStart()
+                // Stay in front if a permission prompt is showing.
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                    moveTaskToBack(true)
+            }
+            ACTION_STOP -> { stopService(); moveTaskToBack(true) }
+        }
     }
 
     override fun onResume() { super.onResume(); ui.post(refresh) }
@@ -65,10 +84,17 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed({ updateUi() }, 200)
     }
 
+    companion object {
+        const val ACTION_START = "dev.awc.webcam.START"
+        const val ACTION_STOP = "dev.awc.webcam.STOP"
+    }
+
     private fun updateUi() {
         val s = StreamService.current
         statusView.text = if (StreamService.running && s != null)
-            "${StreamService.status}\ncamera frames: ${s.cameraFrames}  encoded: ${s.encodedFrames}"
+            "${StreamService.status}\n" +
+                "Camera: ${s.activeId?.let { Cameras.label(this, it) } ?: "none"}\n" +
+                "camera frames: ${s.cameraFrames}  encoded: ${s.encodedFrames}"
         else StreamService.status
         toggle.setText(if (StreamService.running) R.string.stop else R.string.start)
         val ips = try {
@@ -79,8 +105,8 @@ class MainActivity : AppCompatActivity() {
                 .map { it.hostAddress }
         } catch (_: Exception) { emptyList() }
         addressView.text = buildString {
-            appendLine("USB:   host.exe --usb")
-            for (ip in ips) appendLine("Wi-Fi: host.exe --wifi $ip")
+            appendLine("USB:   tethercam.exe")
+            for (ip in ips) appendLine("Wi-Fi: tethercam.exe --wifi $ip")
         }
     }
 }

@@ -12,5 +12,6 @@ add_library(vcam SHARED vcam/dllmain.cpp vcam/source.cpp vcam/vcam.def)
 target_link_libraries(vcam PRIVATE mfplat mfuuid mf strmiids advapi32 runtimeobject)
 target_compile_options(vcam PRIVATE /wd4324)
 
-add_executable(host host/main.cpp host/decoder.cpp)
-target_link_libraries(host PRIVATE mfplat mfuuid mf mfsensorgroup wmcodecdspuuid ws2_32 ole32 shell32 strmiids)
+add_executable(host WIN32 host/main.cpp host/decoder.cpp host/tray.cpp)
+set_target_properties(host PROPERTIES OUTPUT_NAME tethercam)
+target_link_libraries(host PRIVATE mfplat mfuuid mf mfsensorgroup wmcodecdspuuid ws2_32 ole32 shell32 strmiids user32 gdi32)

@@ -54,6 +54,7 @@ enum CtrlCommand : uint32_t {
     kCmdStreamOn = 4,      // no args
     kCmdStreamOff = 5,     // no args
     kCmdSwitchCamera = 6,  // no args
+    kCmdTorch = 7,         // uint32 on
 };
 
 enum ControlCapsFlags : uint32_t {

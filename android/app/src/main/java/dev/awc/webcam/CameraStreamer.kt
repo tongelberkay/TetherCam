@@ -95,6 +95,9 @@ class CameraStreamer(context: Context, private val sink: Sink) {
     }
     private var generation = 0
     private var facingBack = true
+    /** Camera currently streaming, for the UI. */
+    @Volatile var activeId: String? = null
+        private set
     var width = 1920; private set
     var height = 1080; private set
     var fps = 30; private set
@@ -120,6 +123,20 @@ class CameraStreamer(context: Context, private val sink: Sink) {
     private val saved = HashMap<Int, Pair<Int, Boolean>>()
     private val roll get() = (saved[Protocol.CTL_ROLL]?.first ?: 0) * 90
 
+    @Volatile private var torch = false
+
+    fun setTorch(on: Boolean) = handler.post {
+        torch = on
+        val b = request ?: return@post
+        applyTorch(b)
+        try { session?.setRepeatingRequest(b.build(), captureCounter, handler) } catch (e: Exception) { Log.w(TAG, "setTorch", e) }
+    }
+
+    private fun applyTorch(b: CaptureRequest.Builder) {
+        if (controls?.hasFlash == true)
+            b.set(CaptureRequest.FLASH_MODE, if (torch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+    }
+
     fun setControl(id: Int, value: Int, auto: Boolean) = handler.post {
         val prev = saved.put(id, value to auto)
         if (id == Protocol.CTL_ROLL) {
@@ -130,6 +147,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
         val b = request ?: return@post
         if (c.set(id, value, auto)) {
             c.apply(b)
+            applyTorch(b)
             try { session?.setRepeatingRequest(b.build(), captureCounter, handler) } catch (e: Exception) { Log.w(TAG, "setControl", e) }
         }
     }
@@ -178,6 +196,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
         try {
             val id = pickCamera() ?: return sink.onError("No camera")
             val chars = manager.getCameraCharacteristics(id)
+            activeId = id
             // Sensor sizes are landscape; a portrait request just means "this many pixels".
             val size = pickSize(chars, maxOf(reqWidth, reqHeight), minOf(reqWidth, reqHeight))
             val fpsRange = pickFpsRange(chars, reqFps)
@@ -227,6 +246,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
                                     fpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                                 }
                                 ctl.apply(b)
+                                applyTorch(b)
                                 request = b
                                 s.setRepeatingRequest(b.build(), captureCounter, handler)
                                 sink.onStarted(width, height, fps, ctl.caps)
@@ -258,6 +278,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
         try { session?.close() } catch (_: Exception) {}
         try { device?.close() } catch (_: Exception) {}
         session = null; device = null; request = null
+        activeId = null
         drainThread?.join(500); drainThread = null
         bridge?.release(); bridge = null
         try { encoder?.stop() } catch (_: Exception) {}
