@@ -18,6 +18,8 @@ enum MenuId : UINT {
     kIdScreenOff,
     kIdReboot,
     kIdPowerOff,
+    kIdIdleStandby,
+    kIdIdleStopApp,
     kIdLog,
     kIdExit,
 };
@@ -103,6 +105,11 @@ void ShowMenu(HWND hwnd) {
     AppendMenuW(power, MF_STRING | adb, kIdReboot, L"Reboot");
     AppendMenuW(power, MF_STRING | adb, kIdPowerOff, L"Power off...");
 
+    HMENU idle = CreatePopupMenu();
+    AppendMenuW(idle, MF_STRING | (st.idleStopApp ? 0 : MF_CHECKED), kIdIdleStandby, L"Keep phone app on standby");
+    AppendMenuW(idle, MF_STRING | (st.idleStopApp ? MF_CHECKED : 0) | (st.idleStopAvailable ? 0 : MF_GRAYED), kIdIdleStopApp,
+                L"Stop phone app (USB only)");
+
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, st.status.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -111,6 +118,7 @@ void ShowMenu(HWND hwnd) {
     AppendMenuW(m, MF_POPUP | adb, reinterpret_cast<UINT_PTR>(app), L"Phone app");
     AppendMenuW(m, MF_POPUP | adb, reinterpret_cast<UINT_PTR>(screen), L"Phone screen");
     AppendMenuW(m, MF_POPUP | adb, reinterpret_cast<UINT_PTR>(power), L"Phone power");
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(idle), L"When idle");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kIdLog, L"Open log");
     AppendMenuW(m, MF_STRING, kIdExit, L"Exit");
@@ -134,6 +142,8 @@ void ShowMenu(HWND hwnd) {
                             MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK)
                 a.powerOff();
             break;
+        case kIdIdleStandby: a.setIdleStopApp(false); break;
+        case kIdIdleStopApp: a.setIdleStopApp(true); break;
         case kIdLog: a.openLog(); break;
         case kIdExit: PostQuitMessage(0); break;
     }

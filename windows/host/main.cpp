@@ -539,10 +539,41 @@ void NetworkLoop(const Options& opt) {
 
 // Attaches to the media source's shared memory, forwards control changes and stream
 // on/off/resolution requests to the phone.
+// What happens to the phone app while no Windows app uses the camera. The phone camera is
+// always released after a few seconds; "stop app" additionally stops the phone app over adb
+// and starts it again when the camera is wanted. Saved in HKCU\Software\Tethercam.
+enum IdleAction : DWORD { kIdleStandby = 0, kIdleStopApp = 1 };
+std::atomic<DWORD> g_idleAction{kIdleStandby};
+bool g_usb = true;
+constexpr ULONGLONG kStopAppAfterMs = 30000;
+
+void LoadIdleAction() {
+    DWORD v = 0, size = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Tethercam", L"IdleAction", RRF_RT_REG_DWORD, nullptr, &v, &size) ==
+        ERROR_SUCCESS)
+        g_idleAction = v == kIdleStopApp ? kIdleStopApp : kIdleStandby;
+}
+
+void SaveIdleAction(IdleAction a) {
+    g_idleAction = a;
+    DWORD v = a;
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Tethercam", L"IdleAction", REG_DWORD, &v, sizeof(v));
+}
+
+void StartPhoneApp() {
+    AdbAsync("start phone app", {L"shell am start -n dev.awc.webcam/.MainActivity -a dev.awc.webcam.START"});
+}
+
+void StopPhoneApp() {
+    AdbAsync("stop phone app", {L"shell am start -n dev.awc.webcam/.MainActivity -a dev.awc.webcam.STOP"});
+}
+
 void ShmLoop() {
     LONG lastStreaming = -1, lastW = 0, lastH = 0, lastFps = 0;
     ULONGLONG idleSince = 0;
     SOCKET lastSock = INVALID_SOCKET;
+    ULONGLONG idleFrom = 0, wantedFrom = 0, lastStartTry = 0;  // for kIdleStopApp
+    bool appStopped = false;
 
     while (!g_quit) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -619,6 +650,33 @@ void ShmLoop() {
                 lastStreaming = 0;
             }
         }
+
+        if (g_idleAction == kIdleStopApp && g_usb && !AdbPath().empty()) {
+            ULONGLONG now = GetTickCount64();
+            if (streaming) {
+                idleFrom = 0;
+                if (!wantedFrom) wantedFrom = now;
+                // Camera wanted but the phone app is stopped (or hasn't connected within 5 s): start it,
+                // retrying every 10 s.
+                if ((appStopped || (!g_connected && now - wantedFrom > 5000)) && now - lastStartTry > 10000) {
+                    lastStartTry = now;
+                    appStopped = false;
+                    Log("camera opened: starting the phone app");
+                    StartPhoneApp();
+                }
+            } else {
+                wantedFrom = 0;
+                if (!idleFrom) idleFrom = now;
+                if (!appStopped && g_connected && now - idleFrom > kStopAppAfterMs) {
+                    appStopped = true;
+                    Log("camera idle for %llu s: stopping the phone app", kStopAppAfterMs / 1000);
+                    StopPhoneApp();
+                }
+            }
+        } else {
+            idleFrom = wantedFrom = 0;
+            appStopped = false;
+        }
     }
 }
 
@@ -656,6 +714,8 @@ TrayActions MakeTrayActions() {
         st.streaming = g_connected && GetTickCount64() - g_lastFrameTick < 2000;
         st.torch = g_torch;
         st.adb = !AdbPath().empty();
+        st.idleStopApp = g_idleAction == kIdleStopApp;
+        st.idleStopAvailable = g_usb && st.adb;
         std::lock_guard lk(g_statusLock);
         st.status = !g_connected   ? L"Waiting for phone"
                     : st.streaming ? L"Streaming " + g_phoneDesc
@@ -668,9 +728,12 @@ TrayActions MakeTrayActions() {
         SendCtrl({kCmdTorch, g_torch ? 1u : 0u});
         Log("flashlight %s", g_torch ? "on" : "off");
     };
-    const std::wstring pkg = L"dev.awc.webcam/.MainActivity";
-    a.startApp = [pkg] { AdbAsync("start phone app", {L"shell am start -n " + pkg + L" -a dev.awc.webcam.START"}); };
-    a.stopApp = [pkg] { AdbAsync("stop phone app", {L"shell am start -n " + pkg + L" -a dev.awc.webcam.STOP"}); };
+    a.startApp = StartPhoneApp;
+    a.stopApp = StopPhoneApp;
+    a.setIdleStopApp = [](bool stop) {
+        SaveIdleAction(stop ? kIdleStopApp : kIdleStandby);
+        Log("when idle: %s", stop ? "stop phone app" : "keep phone app on standby");
+    };
     a.screenOn = [] { AdbAsync("wake phone screen", {L"shell input keyevent 224"}); };     // KEYCODE_WAKEUP
     a.screenOff = [] { AdbAsync("turn phone screen off", {L"shell input keyevent 223"}); };  // KEYCODE_SLEEP
     a.reboot = [] { AdbAsync("reboot phone", {L"reboot"}); };
@@ -716,6 +779,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     OpenLogFile();
+    g_usb = opt.usb;
+    LoadIdleAction();
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     SetConsoleCtrlHandler(OnCtrl, TRUE);

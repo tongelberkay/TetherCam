@@ -9,12 +9,15 @@ struct TrayState {
     bool streaming = false;  // an app has the camera open and frames flow
     bool torch = false;
     bool adb = false;        // adb.exe available, so phone actions can work
+    bool idleStopApp = false;    // "When idle" setting: stop the phone app instead of standby
+    bool idleStopAvailable = false;  // needs USB + adb
     std::wstring status;     // one line, e.g. "Streaming 1920x1080 from SM-G610F"
 };
 
 struct TrayActions {
     std::function<TrayState()> state;
     std::function<void()> toggleTorch, startApp, stopApp, screenOn, screenOff, reboot, powerOff, openLog;
+    std::function<void(bool stopApp)> setIdleStopApp;
 };
 
 // Returns when the user picks Exit or `quit` is set.
