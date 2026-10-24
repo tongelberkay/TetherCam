@@ -1,4 +1,4 @@
-# Tethercam
+# TetherCam
 
 Use an Android phone (7.0+) as a real Windows webcam, over USB or Wi-Fi.
 
