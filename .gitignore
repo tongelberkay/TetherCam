@@ -1,0 +1,7 @@
+windows/build/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.bin

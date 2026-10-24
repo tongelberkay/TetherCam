@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Android Webcam</string>
+    <string name="start">Start server</string>
+    <string name="stop">Stop server</string>
+    <string name="switch_camera">Switch camera</string>
+    <string name="notif_channel">Webcam streaming</string>
+    <string name="notif_text">Serving camera on port %1$d</string>
+</resources>
