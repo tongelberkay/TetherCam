@@ -14,4 +14,7 @@ target_compile_options(vcam PRIVATE /wd4324)
 
 add_executable(host WIN32 host/main.cpp host/decoder.cpp host/tray.cpp)
 set_target_properties(host PROPERTIES OUTPUT_NAME tethercam)
+# versionCode of the phone APK shipped next to tethercam.exe; 0 skips the "phone app is old" check.
+set(PHONE_APP_VERSION 0 CACHE STRING "versionCode of the bundled phone APK")
+target_compile_definitions(host PRIVATE PHONE_APP_VERSION=${PHONE_APP_VERSION})
 target_link_libraries(host PRIVATE mfplat mfuuid mf mfsensorgroup wmcodecdspuuid ws2_32 ole32 shell32 strmiids user32 gdi32)

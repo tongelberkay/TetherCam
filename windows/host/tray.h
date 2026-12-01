@@ -11,6 +11,7 @@ struct TrayState {
     bool centerStage = false;
     bool adb = false;        // adb.exe available, so phone actions can work
     bool appMissing = false;  // a phone is plugged in without the app; offer to install it
+    bool appOutdated = false;  // the phone app is older than the bundled APK; offer to update it
     bool installing = false;
     bool idleStopApp = false;    // "When idle" setting: stop the phone app instead of standby
     bool idleStopAvailable = false;  // needs USB + adb

@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -249,19 +250,29 @@ std::wstring ApkPath() {
     return p.substr(0, p.find_last_of(L'\\') + 1) + L"tethercam.apk";
 }
 
-// True when an adb device is connected and dev.awc.webcam isn't installed on it.
+// True when an adb device is connected and dev.awc.webcam isn't installed on it, or is older
+// than the APK shipped with this build (CI stamps both with the same versionCode).
 std::atomic<bool> g_appMissing{false};
+std::atomic<bool> g_appOutdated{false};
 std::atomic<bool> g_installing{false};
 
 void CheckPhoneApp() {
     std::string state, path;
     bool device = RunAdb(L"get-state", &state) == 0 && state.find("device") != std::string::npos;
     if (!device) {
-        g_appMissing = false;
+        g_appMissing = g_appOutdated = false;
         return;
     }
     RunAdb(L"shell pm path dev.awc.webcam", &path);  // exit codes are unreliable before Android 7
     g_appMissing = path.find("package:") == std::string::npos;
+    bool outdated = false;
+    if (!g_appMissing && PHONE_APP_VERSION > 0) {
+        std::string info;
+        RunAdb(L"shell dumpsys package dev.awc.webcam", &info);
+        size_t at = info.find("versionCode=");
+        if (at != std::string::npos) outdated = strtol(info.c_str() + at + 12, nullptr, 10) < PHONE_APP_VERSION;
+    }
+    g_appOutdated = outdated;
 }
 
 bool AdbForward(uint16_t port) {
@@ -286,15 +297,31 @@ void AdbAsync(const char* what, std::vector<std::wstring> commands) {
     }).detach();
 }
 
-// `adb install` streams the APK to the phone (no temp copy on the device, Android 7+).
+// `adb install` streams the APK to the phone (no temp copy on the device, Android 7+). -g grants
+// the camera permission up front. An app signed with another key (e.g. a local build) can't be
+// updated in place, so that one is removed first.
+void StartPhoneApp();
 void InstallPhoneApp() {
     if (g_installing.exchange(true)) return;
     std::thread([] {
+        bool wasRunning = g_connected;
         Log("installing the phone app...");
+        std::wstring install = L"install -r -g \"" + ApkPath() + L"\"";
         std::string out;
-        int code = RunAdb(L"install -r \"" + ApkPath() + L"\"", &out, 180000);
-        if (code == 0 && out.find("Success") != std::string::npos) Log("phone app installed");
-        else Log("phone app install failed: %s", out.c_str());
+        int code = RunAdb(install, &out, 180000);
+        if (out.find("INSTALL_FAILED_UPDATE_INCOMPATIBLE") != std::string::npos ||
+            out.find("INSTALL_FAILED_VERSION_DOWNGRADE") != std::string::npos) {
+            Log("removing the old phone app first");
+            RunAdb(L"uninstall dev.awc.webcam");
+            out.clear();
+            code = RunAdb(install, &out, 180000);
+        }
+        if (code == 0 && out.find("Success") != std::string::npos) {
+            Log("phone app installed");
+            if (wasRunning) StartPhoneApp();  // installing stopped the old one
+        } else {
+            Log("phone app install failed: %s", out.c_str());
+        }
         CheckPhoneApp();
         g_installing = false;
     }).detach();
@@ -303,9 +330,13 @@ void InstallPhoneApp() {
 // Polls whether the connected phone has the app, so the tray can offer to install it.
 void PhoneAppWatch() {
     if (GetFileAttributesW(ApkPath().c_str()) == INVALID_FILE_ATTRIBUTES) return;  // no bundled APK
+    bool checkedConnected = false;
     while (!g_quit) {
         if (!g_installing && !g_connected) CheckPhoneApp();
         else if (g_connected) g_appMissing = false;  // it's talking to us, so it's installed
+        // Check the version once per connection too, so an app that's already running gets flagged.
+        if (g_connected && !checkedConnected && !g_installing) CheckPhoneApp();
+        checkedConnected = g_connected;
         for (int i = 0; i < 25 && !g_quit; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 }
@@ -789,6 +820,7 @@ TrayActions MakeTrayActions() {
         st.adb = !AdbPath().empty();
         st.idleStopApp = g_idleAction == kIdleStopApp;
         st.appMissing = g_appMissing;
+        st.appOutdated = g_appOutdated;
         st.installing = g_installing;
         st.idleStopAvailable = g_usb && st.adb;
         std::lock_guard lk(g_statusLock);

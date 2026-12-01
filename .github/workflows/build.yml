@@ -26,7 +26,9 @@ jobs:
         with:
           gradle-version: 8.11.1
       - name: Build APK
-        run: gradle -p android :app:assembleDebug
+        run: |
+          v=$([[ "$GITHUB_REF" == refs/tags/v* ]] && echo "${GITHUB_REF_NAME#v}" || echo "0.0.$GITHUB_RUN_NUMBER")
+          gradle -p android :app:assembleDebug -PversionCode=$GITHUB_RUN_NUMBER -PversionName=$v
       - uses: actions/upload-artifact@v4
         with:
           name: apk
@@ -50,7 +52,7 @@ jobs:
           "value=$v" >> $env:GITHUB_OUTPUT
       - name: Build Windows binaries
         run: |
-          cmake -S windows -B windows/build -A x64
+          cmake -S windows -B windows/build -A x64 -DPHONE_APP_VERSION=${{ github.run_number }}
           cmake --build windows/build --config Release
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y

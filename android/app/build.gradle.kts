@@ -11,8 +11,9 @@ android {
         applicationId = "dev.awc.webcam"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        // CI passes -PversionCode=<run number> so the PC app can tell when the phone app is old.
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 1
+        versionName = (findProperty("versionName") as String?) ?: "0.1"
     }
 
     buildTypes {
