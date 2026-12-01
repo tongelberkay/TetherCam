@@ -59,6 +59,7 @@ void Log(const char* fmt, ...) {
 // Phone status shown in the tray.
 std::atomic<bool> g_connected{false};
 std::atomic<bool> g_torch{false};
+std::atomic<bool> g_centerStage{false};
 std::atomic<uint64_t> g_lastFrameTick{0};
 std::mutex g_statusLock;
 std::wstring g_phoneDesc;  // "SM-G610F 1920x1080"
@@ -525,6 +526,7 @@ void NetworkLoop(const Options& opt) {
                 g_connected = true;
                 std::lock_guard lk(g_lock);
                 if (g_torch) SendCtrl({kCmdTorch, 1});
+                if (g_centerStage) SendCtrl({kCmdCenterStage, 1});
             }
 
             switch (h.type) {
@@ -783,6 +785,7 @@ TrayActions MakeTrayActions() {
         st.connected = g_connected;
         st.streaming = g_connected && GetTickCount64() - g_lastFrameTick < 2000;
         st.torch = g_torch;
+        st.centerStage = g_centerStage;
         st.adb = !AdbPath().empty();
         st.idleStopApp = g_idleAction == kIdleStopApp;
         st.appMissing = g_appMissing;
@@ -799,6 +802,12 @@ TrayActions MakeTrayActions() {
         std::lock_guard lk(g_lock);
         SendCtrl({kCmdTorch, g_torch ? 1u : 0u});
         Log("flashlight %s", g_torch ? "on" : "off");
+    };
+    a.toggleCenterStage = [] {
+        g_centerStage = !g_centerStage;
+        std::lock_guard lk(g_lock);
+        SendCtrl({kCmdCenterStage, g_centerStage ? 1u : 0u});
+        Log("center stage %s", g_centerStage ? "on" : "off");
     };
     a.installApp = InstallPhoneApp;
     a.startApp = StartPhoneApp;

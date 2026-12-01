@@ -17,6 +17,8 @@ import kotlin.math.abs
 class CameraControls(private val chars: CameraCharacteristics) {
     /** Clockwise rotation from sensor to output, so pan/tilt follow what the viewer sees. */
     @Volatile var outputRotation = 0
+    /** Crop chosen by Center Stage; overrides zoom/pan/tilt while set. */
+    @Volatile var autoCrop: Rect? = null
     private val front = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
     val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
     private class Value(var value: Int, var auto: Boolean)
@@ -116,6 +118,7 @@ class CameraControls(private val chars: CameraCharacteristics) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
         }
 
+        autoCrop?.let { b.set(CaptureRequest.SCALER_CROP_REGION, it); return }
         values[Protocol.CTL_ZOOM]?.let { zoom ->
             val z = (zoom.value / 100f).coerceIn(1f, maxZoom)
             val w = (activeArray.width() / z).toInt()

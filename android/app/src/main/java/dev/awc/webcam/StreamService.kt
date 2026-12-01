@@ -106,6 +106,7 @@ class StreamService : Service(), StreamServer.Listener, CameraStreamer.Sink {
             }
             Protocol.CMD_SWITCH_CAMERA -> streamer.switchCamera()
             Protocol.CMD_TORCH -> if (args.remaining() >= 4) streamer.setTorch(args.int != 0)
+            Protocol.CMD_CENTER_STAGE -> if (args.remaining() >= 4) streamer.setCenterStage(args.int != 0)
         }
     }
 

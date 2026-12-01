@@ -55,6 +55,7 @@ enum CtrlCommand : uint32_t {
     kCmdStreamOff = 5,     // no args
     kCmdSwitchCamera = 6,  // no args
     kCmdTorch = 7,         // uint32 on
+    kCmdCenterStage = 8,   // uint32 on: keep faces framed by moving the crop
 };
 
 enum ControlCapsFlags : uint32_t {

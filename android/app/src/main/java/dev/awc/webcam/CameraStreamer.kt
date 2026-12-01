@@ -7,6 +7,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.params.Face
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -90,7 +92,10 @@ class CameraStreamer(context: Context, private val sink: Sink) {
     @Volatile var cameraFrames = 0; private set
     @Volatile var encodedFrames = 0; private set
     private val captureCounter = object : CameraCaptureSession.CaptureCallback() {
-        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: android.hardware.camera2.TotalCaptureResult) { cameraFrames++ }
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: android.hardware.camera2.TotalCaptureResult) {
+            cameraFrames++
+            if (centerStage) frame(result.get(CaptureResult.STATISTICS_FACES))
+        }
         override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: android.hardware.camera2.CaptureFailure) { Log.w(TAG, "capture failed reason=${f.reason}") }
     }
     private var generation = 0
@@ -124,17 +129,45 @@ class CameraStreamer(context: Context, private val sink: Sink) {
     private val roll get() = (saved[Protocol.CTL_ROLL]?.first ?: 0) * 90
 
     @Volatile private var torch = false
+    @Volatile private var centerStage = false
+    private var framer: CenterStage? = null
 
     fun setTorch(on: Boolean) = handler.post {
         torch = on
         val b = request ?: return@post
-        applyTorch(b)
+        applyExtras(b)
         try { session?.setRepeatingRequest(b.build(), captureCounter, handler) } catch (e: Exception) { Log.w(TAG, "setTorch", e) }
     }
 
-    private fun applyTorch(b: CaptureRequest.Builder) {
+    fun setCenterStage(on: Boolean) = handler.post {
+        centerStage = on
+        framer?.reset()
+        controls?.autoCrop = null
+        val c = controls ?: return@post
+        val b = request ?: return@post
+        c.apply(b)
+        applyExtras(b)
+        try { session?.setRepeatingRequest(b.build(), captureCounter, handler) } catch (e: Exception) { Log.w(TAG, "setCenterStage", e) }
+    }
+
+    /** Center Stage: follow the faces of one frame with the crop. Runs on the camera thread. */
+    private fun frame(faces: Array<Face>?) {
+        val crop = framer?.update(faces) ?: return
+        val c = controls ?: return
+        val b = request ?: return
+        c.autoCrop = crop
+        b.set(CaptureRequest.SCALER_CROP_REGION, crop)
+        try { session?.setRepeatingRequest(b.build(), captureCounter, handler) } catch (e: Exception) { Log.w(TAG, "centerStage", e) }
+    }
+
+    /** Request settings owned by the streamer rather than CameraControls. */
+    private fun applyExtras(b: CaptureRequest.Builder) {
         if (controls?.hasFlash == true)
             b.set(CaptureRequest.FLASH_MODE, if (torch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+        val faceMode = framer?.faceMode
+        if (centerStage && faceMode == null) Log.w(TAG, "center stage: this camera has no face detection")
+        b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+            if (centerStage && faceMode != null) faceMode else CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF)
     }
 
     fun setControl(id: Int, value: Int, auto: Boolean) = handler.post {
@@ -147,7 +180,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
         val b = request ?: return@post
         if (c.set(id, value, auto)) {
             c.apply(b)
-            applyTorch(b)
+            applyExtras(b)
             try { session?.setRepeatingRequest(b.build(), captureCounter, handler) } catch (e: Exception) { Log.w(TAG, "setControl", e) }
         }
     }
@@ -231,6 +264,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
             ctl.outputRotation = rotation
             for ((cid, v) in saved) ctl.set(cid, v.first, v.second)
             controls = ctl
+            framer = CenterStage(chars, camWidth.toFloat() / camHeight, rotation)
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(cam: CameraDevice) {
                     if (gen != generation || !running) { cam.close(); return }
@@ -246,7 +280,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
                                     fpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                                 }
                                 ctl.apply(b)
-                                applyTorch(b)
+                                applyExtras(b)
                                 request = b
                                 s.setRepeatingRequest(b.build(), captureCounter, handler)
                                 sink.onStarted(width, height, fps, ctl.caps)
@@ -278,6 +312,7 @@ class CameraStreamer(context: Context, private val sink: Sink) {
         try { session?.close() } catch (_: Exception) {}
         try { device?.close() } catch (_: Exception) {}
         session = null; device = null; request = null
+        controls?.autoCrop = null
         activeId = null
         drainThread?.join(500); drainThread = null
         bridge?.release(); bridge = null

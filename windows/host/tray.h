@@ -8,6 +8,7 @@ struct TrayState {
     bool connected = false;  // phone app is talking to us
     bool streaming = false;  // an app has the camera open and frames flow
     bool torch = false;
+    bool centerStage = false;
     bool adb = false;        // adb.exe available, so phone actions can work
     bool appMissing = false;  // a phone is plugged in without the app; offer to install it
     bool installing = false;
@@ -18,7 +19,7 @@ struct TrayState {
 
 struct TrayActions {
     std::function<TrayState()> state;
-    std::function<void()> toggleTorch, startApp, stopApp, screenOn, screenOff, reboot, powerOff, openLog;
+    std::function<void()> toggleTorch, toggleCenterStage, startApp, stopApp, screenOn, screenOff, reboot, powerOff, openLog;
     std::function<void(bool stopApp)> setIdleStopApp;
     std::function<void()> installApp;
 };

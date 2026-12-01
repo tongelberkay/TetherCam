@@ -25,6 +25,7 @@ object Protocol {
     const val CMD_STREAM_OFF = 5
     const val CMD_SWITCH_CAMERA = 6
     const val CMD_TORCH = 7  // uint32 on
+    const val CMD_CENTER_STAGE = 8  // uint32 on
 
     const val CAP_SUPPORTED = 1
     const val CAP_AUTO = 2

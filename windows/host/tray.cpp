@@ -12,6 +12,7 @@ constexpr UINT_PTR kTimer = 1;
 
 enum MenuId : UINT {
     kIdTorch = 100,
+    kIdCenterStage,
     kIdInstall,
     kIdAppStart,
     kIdAppStop,
@@ -121,6 +122,8 @@ void ShowMenu(HWND hwnd) {
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(m, MF_STRING | (st.torch ? MF_CHECKED : 0) | (st.connected ? 0 : MF_GRAYED), kIdTorch, L"Flashlight");
+    AppendMenuW(m, MF_STRING | (st.centerStage ? MF_CHECKED : 0) | (st.connected ? 0 : MF_GRAYED), kIdCenterStage,
+                L"Center Stage");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_POPUP | adb, reinterpret_cast<UINT_PTR>(app), L"Phone app");
     AppendMenuW(m, MF_POPUP | adb, reinterpret_cast<UINT_PTR>(screen), L"Phone screen");
@@ -139,6 +142,7 @@ void ShowMenu(HWND hwnd) {
     const TrayActions& a = *g_actions;
     switch (cmd) {
         case kIdTorch: a.toggleTorch(); break;
+        case kIdCenterStage: a.toggleCenterStage(); break;
         case kIdInstall: a.installApp(); break;
         case kIdAppStart: a.startApp(); break;
         case kIdAppStop: a.stopApp(); break;
